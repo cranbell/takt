@@ -1108,3 +1108,112 @@ describe('WorkflowRunLoop step deadline', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('WorkflowRunLoop quality gate repeat breaker', () => {
+  afterEach(() => {
+    delete process.env['TAKT_QUALITY_GATE_REPEAT_LIMIT'];
+  });
+
+  function makeGateStep(): WorkflowStep {
+    return makeStep('implement', {
+      qualityGates: [
+        { type: 'command', name: 'quality-check', command: 'exit 1' },
+      ],
+      rules: [makeRule('Implementation complete', 'COMPLETE')],
+    });
+  }
+
+  function makeLoopingRunStep(state: WorkflowState, step: WorkflowStep): ReturnType<typeof vi.fn> {
+    return vi.fn().mockImplementation(async (_step: WorkflowStep, instruction: string) => {
+      const response = makeResponse({ persona: 'implement', content: 'attempt' });
+      state.stepOutputs.set(step.name, response);
+      state.lastOutput = response;
+      return { response, instruction };
+    });
+  }
+
+  it('aborts after N consecutive identical gate failures instead of burning the iteration budget', async () => {
+    process.env['TAKT_QUALITY_GATE_REPEAT_LIMIT'] = '3';
+    const step = makeGateStep();
+    const state = createInitialState(makeConfig(step), { projectCwd: '/tmp' });
+    const failure = makeFailureResponse(
+      'Quality gate failed: quality-check\nExit code: 1\n\nOutput log: .takt/quality-gates/logs/a.log',
+    );
+    const runQualityGates = vi
+      .fn<() => Promise<CommandGateRunResult>>()
+      .mockResolvedValue({ ok: false, response: failure });
+    const deps = makeDeps(state, step, makeLoopingRunStep(state, step), runQualityGates, '/tmp');
+
+    const result = await runWorkflowToCompletion(deps);
+
+    expect(result.state.status).toBe('aborted');
+    expect(runQualityGates).toHaveBeenCalledTimes(3);
+    expect(result.abort?.reason).toContain('failed the same quality gate 3 times in a row');
+  });
+
+  it('treats failures that differ only in the volatile output-log path as identical', async () => {
+    process.env['TAKT_QUALITY_GATE_REPEAT_LIMIT'] = '3';
+    const step = makeGateStep();
+    const state = createInitialState(makeConfig(step), { projectCwd: '/tmp' });
+    let call = 0;
+    const runQualityGates = vi
+      .fn<() => Promise<CommandGateRunResult>>()
+      .mockImplementation(async () => {
+        call += 1;
+        return {
+          ok: false,
+          response: makeFailureResponse(
+            `Quality gate failed: quality-check\nExit code: 1\n\nOutput log: .takt/quality-gates/logs/${call}.log`,
+          ),
+        };
+      });
+    const deps = makeDeps(state, step, makeLoopingRunStep(state, step), runQualityGates, '/tmp');
+
+    const result = await runWorkflowToCompletion(deps);
+
+    expect(result.state.status).toBe('aborted');
+    expect(result.abort?.reason).toContain('failed the same quality gate 3 times in a row');
+  });
+
+  it('resets the streak when the failure output changes', async () => {
+    process.env['TAKT_QUALITY_GATE_REPEAT_LIMIT'] = '3';
+    const step = makeGateStep();
+    const state = createInitialState(makeConfig(step), { projectCwd: '/tmp' });
+    let call = 0;
+    const runQualityGates = vi
+      .fn<() => Promise<CommandGateRunResult>>()
+      .mockImplementation(async () => {
+        call += 1;
+        return {
+          ok: false,
+          response: makeFailureResponse(
+            `Quality gate failed: quality-check\nExit code: 1\nDistinct cause ${call}\n\nOutput log: x.log`,
+          ),
+        };
+      });
+    const deps = makeDeps(state, step, makeLoopingRunStep(state, step), runQualityGates, '/tmp');
+
+    const result = await runWorkflowToCompletion(deps);
+
+    expect(result.state.status).toBe('aborted');
+    expect(result.abort?.reason ?? '').not.toContain('failed the same quality gate');
+  });
+
+  it('is disabled with TAKT_QUALITY_GATE_REPEAT_LIMIT=0', async () => {
+    process.env['TAKT_QUALITY_GATE_REPEAT_LIMIT'] = '0';
+    const step = makeGateStep();
+    const state = createInitialState(makeConfig(step), { projectCwd: '/tmp' });
+    const failure = makeFailureResponse(
+      'Quality gate failed: quality-check\nExit code: 1\n\nOutput log: a.log',
+    );
+    const runQualityGates = vi
+      .fn<() => Promise<CommandGateRunResult>>()
+      .mockResolvedValue({ ok: false, response: failure });
+    const deps = makeDeps(state, step, makeLoopingRunStep(state, step), runQualityGates, '/tmp');
+
+    const result = await runWorkflowToCompletion(deps);
+
+    expect(result.state.status).toBe('aborted');
+    expect(result.abort?.reason ?? '').not.toContain('failed the same quality gate');
+  });
+});

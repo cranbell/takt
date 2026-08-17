@@ -744,16 +744,75 @@ function requireNextStep(step: WorkflowStep, transition: WorkflowRuleTransition)
   throw new Error(`Step "${step.name}" resolved to a return transition where a next step is required`);
 }
 
+const DEFAULT_QUALITY_GATE_REPEAT_LIMIT = 5;
+
+/**
+ * Consecutive identical gate-failure streaks per run state and step.
+ *
+ * A quality-gate failure feeds the step back to itself, which sits outside
+ * every configured loop monitor cycle. Without a breaker an agent that keeps
+ * retrying the same wrong hypothesis burns the whole iteration budget on one
+ * unchanged failure (observed: 12 identical ruff-format failures, ~6.7h).
+ */
+const qualityGateFailureStreaks = new WeakMap<
+  WorkflowRunLoopDeps['state'],
+  Map<string, { signature: string; count: number }>
+>();
+
+function resolveQualityGateRepeatLimit(): number {
+  const raw = process.env['TAKT_QUALITY_GATE_REPEAT_LIMIT'];
+  if (raw === undefined || raw === '') {
+    return DEFAULT_QUALITY_GATE_REPEAT_LIMIT;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    return DEFAULT_QUALITY_GATE_REPEAT_LIMIT;
+  }
+  return parsed;
+}
+
+/** The output-log path is unique per failure; drop it so identical failures compare equal. */
+function qualityGateFailureSignature(content: string): string {
+  return content.replace(/^Output log: .*$/gm, 'Output log: <volatile>');
+}
+
+function clearQualityGateFailureStreak(state: WorkflowRunLoopDeps['state'], stepName: string): void {
+  qualityGateFailureStreaks.get(state)?.delete(stepName);
+}
+
 function applyQualityGateFailure(
   deps: WorkflowRunLoopDeps,
   step: WorkflowStep,
   stepIteration: number,
   response: AgentResponse,
-): void {
+): WorkflowAbortResult | undefined {
   deps.state.stepOutputs.set(step.name, response);
   deps.state.lastOutput = response;
   deps.state.currentStep = step.name;
   deps.persistPreviousResponseSnapshot(deps.state, step.name, stepIteration, response.content);
+
+  const limit = resolveQualityGateRepeatLimit();
+  if (limit <= 0) {
+    return undefined;
+  }
+  let streaks = qualityGateFailureStreaks.get(deps.state);
+  if (!streaks) {
+    streaks = new Map();
+    qualityGateFailureStreaks.set(deps.state, streaks);
+  }
+  const signature = qualityGateFailureSignature(response.content);
+  const previous = streaks.get(step.name);
+  const count = previous && previous.signature === signature ? previous.count + 1 : 1;
+  streaks.set(step.name, { signature, count });
+  if (count < limit) {
+    return undefined;
+  }
+  return abortWorkflow(
+    deps,
+    'loop_detected',
+    `Step "${step.name}" failed the same quality gate ${count} times in a row with unchanged output; `
+    + 'aborting instead of retrying (TAKT_QUALITY_GATE_REPEAT_LIMIT adjusts the limit, 0 disables it)',
+  );
 }
 
 function resolveQualityGateSnapshotIteration(
@@ -1066,14 +1125,19 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
         childProcessEnv: deps.options.childProcessEnv,
       });
       if (!qualityGateResult.ok) {
-        applyQualityGateFailure(
+        const gateAbort = applyQualityGateFailure(
           deps,
           step,
           resolveQualityGateSnapshotIteration(deps.state, step, stepIteration),
           qualityGateResult.response,
         );
+        if (gateAbort) {
+          abort = gateAbort;
+          break;
+        }
         continue;
       }
+      clearQualityGateFailureStreak(deps.state, step.name);
 
       const transition = deps.resolveDoneTransition(step, response);
       if (transition.requiresUserInput) {
@@ -1385,12 +1449,21 @@ async function runSingleWorkflowIterationCore(deps: WorkflowRunLoopDeps): Promis
   }
 
   if (result.qualityGateFailure) {
-    applyQualityGateFailure(
+    const gateAbort = applyQualityGateFailure(
       deps,
       step,
       result.qualityGateFailure.stepIteration,
       result.qualityGateFailure.response,
     );
+    if (gateAbort) {
+      return {
+        response: result.qualityGateFailure.response,
+        nextStep: ABORT_STEP,
+        isComplete: true,
+        loopDetected: loopCheck.isLoop,
+        abort: gateAbort,
+      };
+    }
     return {
       response: result.qualityGateFailure.response,
       nextStep: step.name,
@@ -1406,12 +1479,21 @@ async function runSingleWorkflowIterationCore(deps: WorkflowRunLoopDeps): Promis
     childProcessEnv: deps.options.childProcessEnv,
   });
   if (!qualityGateResult.ok) {
-    applyQualityGateFailure(
+    const gateAbort = applyQualityGateFailure(
       deps,
       step,
       resolveQualityGateSnapshotIteration(deps.state, step, stepIteration),
       qualityGateResult.response,
     );
+    if (gateAbort) {
+      return {
+        response: qualityGateResult.response,
+        nextStep: ABORT_STEP,
+        isComplete: true,
+        loopDetected: loopCheck.isLoop,
+        abort: gateAbort,
+      };
+    }
     return {
       response: qualityGateResult.response,
       nextStep: step.name,
@@ -1419,6 +1501,7 @@ async function runSingleWorkflowIterationCore(deps: WorkflowRunLoopDeps): Promis
       loopDetected: loopCheck.isLoop,
     };
   }
+  clearQualityGateFailureStreak(deps.state, step.name);
 
   const transition = deps.resolveDoneTransition(step, response);
   if (transition.requiresUserInput) {
