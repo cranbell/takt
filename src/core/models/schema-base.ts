@@ -474,6 +474,7 @@ const CommandQualityGateInputSchema = z.object({
   command: z.string({ error: 'command quality gate requires "command"' }).min(1),
   cwd: z.string().min(1).optional(),
   timeout_ms: z.number().int().positive().optional(),
+  feedback_output_tail_chars: z.number().int().min(0).max(10_000).optional(),
 }).strict();
 
 const QualityGateRawSchema = z.unknown().superRefine((gate, ctx) => {

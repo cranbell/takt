@@ -57,6 +57,45 @@ function formatOutputLog(failure: CommandQualityGateFailure): string {
   return 'not created';
 }
 
+function truncateTailForFeedback(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  return `[TRUNCATED ${text.length - maxChars} chars]\n${text.slice(text.length - maxChars)}`;
+}
+
+function sanitizeTailForFeedback(text: string, projectRoot: string, maxChars: number): string {
+  return truncateTailForFeedback(sanitizeSensitiveText(maskKnownPaths(text, projectRoot)), maxChars);
+}
+
+/**
+ * Opt-in output excerpt for the AI feedback message.
+ *
+ * By default a gate failure exposes only command metadata and a private log
+ * path — the model is expected to read the log itself. Small local models
+ * demonstrably retry on a wrong hypothesis instead of opening the log, so a
+ * gate can set `feedback_output_tail_chars` to embed a sanitized tail of each
+ * stream directly in the feedback. The tail is kept because failure causes
+ * cluster at the end of tool output.
+ */
+function formatOutputTailSection(failure: CommandQualityGateFailure): string[] {
+  const maxChars = failure.feedbackOutputTailChars ?? 0;
+  if (maxChars <= 0) {
+    return [];
+  }
+
+  const lines: string[] = [];
+  const stdout = failure.stdout.trim();
+  const stderr = failure.stderr.trim();
+  if (stdout) {
+    lines.push('', 'Output tail (stdout):', sanitizeTailForFeedback(stdout, failure.projectRoot, maxChars));
+  }
+  if (stderr) {
+    lines.push('', 'Output tail (stderr):', sanitizeTailForFeedback(stderr, failure.projectRoot, maxChars));
+  }
+  return lines;
+}
+
 export function formatCommandGateFailure(failure: CommandQualityGateFailure): string {
   const lines = [
     `Quality gate failed: ${sanitizeForFeedback(failure.gateName, failure.projectRoot)}`,
@@ -76,6 +115,7 @@ export function formatCommandGateFailure(failure: CommandQualityGateFailure): st
   lines.push(
     '',
     `Output log: ${formatOutputLog(failure)}`,
+    ...formatOutputTailSection(failure),
   );
 
   return lines.join('\n');

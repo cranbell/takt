@@ -727,4 +727,91 @@ describe('command quality gates', () => {
     expect(message).not.toContain('hunter2');
   });
 
+  describe('feedback output tail (opt-in)', () => {
+    it('keeps the default behavior when feedbackOutputTailChars is absent or zero', () => {
+      const projectRoot = createTempDir();
+      for (const feedbackOutputTailChars of [undefined, 0]) {
+        const message = formatCommandGateFailure({
+          gateName: 'quality-check',
+          type: 'command',
+          command: './check.sh',
+          cwd: projectRoot,
+          projectRoot,
+          exitCode: 1,
+          stdout: 'Would reformat: assets/example.py\n',
+          stderr: 'lint failed\n',
+          timedOut: false,
+          ...(feedbackOutputTailChars !== undefined ? { feedbackOutputTailChars } : {}),
+        });
+
+        expect(message).not.toContain('Would reformat');
+        expect(message).not.toContain('lint failed');
+        expect(message).not.toContain('Output tail');
+      }
+    });
+
+    it('includes a sanitized tail of stdout and stderr when opted in', () => {
+      const projectRoot = createTempDir();
+      const message = formatCommandGateFailure({
+        gateName: 'ruff-format',
+        type: 'command',
+        command: 'ruff format --check .',
+        cwd: projectRoot,
+        projectRoot,
+        exitCode: 1,
+        stdout: `Would reformat: ${projectRoot}/assets/example.py\n1 file would be reformatted\n`,
+        stderr: 'api_key=top-secret\nwarning: something\n',
+        timedOut: false,
+        feedbackOutputTailChars: 1_000,
+      });
+
+      expect(message).toContain('Output tail (stdout):');
+      expect(message).toContain('Would reformat: <project-root>/assets/example.py');
+      expect(message).toContain('Output tail (stderr):');
+      expect(message).toContain('warning: something');
+      expect(message).not.toContain('top-secret');
+      expect(message).not.toContain(projectRoot);
+    });
+
+    it('keeps the end of the output when truncating the tail', () => {
+      const projectRoot = createTempDir();
+      const message = formatCommandGateFailure({
+        gateName: 'long-output',
+        type: 'command',
+        command: './check.sh',
+        cwd: projectRoot,
+        projectRoot,
+        exitCode: 1,
+        stdout: `${'x'.repeat(500)}\nfinal cause line`,
+        stderr: '',
+        timedOut: false,
+        feedbackOutputTailChars: 100,
+      });
+
+      expect(message).toContain('final cause line');
+      expect(message).toContain('[TRUNCATED');
+      expect(message).not.toContain('x'.repeat(200));
+    });
+
+    it('carries the option from the gate definition through a real failing command', async () => {
+      const projectRoot = createTempDir();
+      const result = await runCommandQualityGate({
+        gate: {
+          type: 'command',
+          name: 'always-fail',
+          command: 'echo "cause: stray file left behind"; exit 1',
+          feedbackOutputTailChars: 200,
+        },
+        projectRoot,
+      });
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.failure.feedbackOutputTailChars).toBe(200);
+        const message = formatCommandGateFailure(result.failure);
+        expect(message).toContain('cause: stray file left behind');
+      }
+    });
+  });
+
 });

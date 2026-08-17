@@ -79,6 +79,9 @@ function normalizeQualityGate(gate: RawQualityGate): QualityGate {
     command: gate.command,
     ...(gate.cwd !== undefined ? { cwd: gate.cwd } : {}),
     ...(gate.timeout_ms !== undefined ? { timeoutMs: gate.timeout_ms } : {}),
+    ...(gate.feedback_output_tail_chars !== undefined
+      ? { feedbackOutputTailChars: gate.feedback_output_tail_chars }
+      : {}),
   };
 }
 
@@ -96,6 +99,9 @@ function denormalizeQualityGate(gate: QualityGate): RawQualityGate {
     command: gate.command,
     ...(gate.cwd !== undefined ? { cwd: gate.cwd } : {}),
     ...(gate.timeoutMs !== undefined ? { timeout_ms: gate.timeoutMs } : {}),
+    ...(gate.feedbackOutputTailChars !== undefined
+      ? { feedback_output_tail_chars: gate.feedbackOutputTailChars }
+      : {}),
   };
 }
 

@@ -13,6 +13,7 @@ interface CommandQualityGateFailureBase {
   timeoutMs?: number;
   outputLogPath?: string;
   outputLogError?: string;
+  feedbackOutputTailChars?: number;
 }
 
 export interface CommandOutputLimitFailureDetails {

@@ -49,6 +49,7 @@ function qualityGateDedupeKey(gate: QualityGate): string {
     gate.command,
     cwd,
     timeoutMs,
+    gate.feedbackOutputTailChars ?? null,
   ])}`;
 }
 

@@ -125,6 +125,12 @@ export interface CommandQualityGate {
   command: string;
   cwd?: string;
   timeoutMs?: number;
+  /**
+   * Opt-in: include a sanitized tail of the gate's stdout/stderr (up to this many
+   * characters per stream) in the AI feedback message on failure. Absent or 0
+   * preserves the default behavior: metadata and a private log path only.
+   */
+  feedbackOutputTailChars?: number;
 }
 
 export type QualityGate = string | CommandQualityGate;

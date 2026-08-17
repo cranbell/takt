@@ -150,6 +150,7 @@ function buildFailure(
   timedOut: boolean,
   timeoutMs: number | undefined,
   outputLimitFailure: CommandOutputLimitFailureDetails | undefined,
+  feedbackOutputTailChars: number | undefined,
   exitCode?: number,
 ): CommandQualityGateResult {
   const outputLog = writeOutputLog(projectRoot, gateCommand, cwd, stdout, stderr);
@@ -164,6 +165,7 @@ function buildFailure(
     stderr,
     timedOut,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(feedbackOutputTailChars !== undefined ? { feedbackOutputTailChars } : {}),
     ...outputLog,
   };
   if (outputLimitFailure === undefined) {
@@ -210,6 +212,7 @@ export function runCommandQualityGate({
       false,
       gate.timeoutMs,
       undefined,
+      gate.feedbackOutputTailChars,
     ));
   }
 
@@ -290,6 +293,7 @@ export function runCommandQualityGate({
         timedOut,
         timedOut ? effectiveTimeoutMs : undefined,
         outputLimitFailure,
+        gate.feedbackOutputTailChars,
         exitCode,
       );
     }
